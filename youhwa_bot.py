@@ -103,7 +103,7 @@ async def send_help_embed(ctx_or_interaction, is_slash=False):
     embed.add_field(name=f"{prefix}저메추", value="ㅈㄱㄴ22 (더 다양함)")
     embed.add_field(name=f"{prefix}블랙잭", value="ㅈㄱㄴ333")
     embed.add_field(name=f"{prefix}번역 (en, kr, jp, zh)", value="번역기능")
-    embed.add_field(name=f"{prefix}채널설정", value="유화의 채팅방 설정")
+    embed.add_field(name=f"{prefix}채널설정(Setchannel)", value="유화의 채팅방 설정")
 
     embed.timestamp = ctx_or_interaction.created_at if is_slash else discord.utils.utcnow()
     embed.set_footer(text=f"Made By {creator.name}", icon_url=creator.avatar.url)
