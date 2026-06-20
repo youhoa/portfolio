@@ -102,7 +102,7 @@ async def send_help_embed(ctx_or_interaction, is_slash=False):
     embed.add_field(name=f"{prefix}점메추", value="ㅈㄱㄴ")
     embed.add_field(name=f"{prefix}저메추", value="ㅈㄱㄴ22 (더 다양함)")
     embed.add_field(name=f"{prefix}블랙잭", value="ㅈㄱㄴ333")
-    embed.add_field(name=f"{prefix}번역 (en, kr, jp, zh)", value="번역기능")
+    embed.add_field(name=f"{prefix}번역 (en, ko, jp, cn)", value="번역기능")
     embed.add_field(name=f"{prefix}채널설정(Setchannel)", value="유화의 채팅방 설정")
 
     embed.timestamp = ctx_or_interaction.created_at if is_slash else discord.utils.utcnow()
@@ -512,12 +512,12 @@ LANG_CODES = {
     'en': 'en',
     'jp': 'ja',
     'cn': 'zh-CN',
-    'kr': 'kr'
+    'ko': 'ko'
 }
 
 @bot.command(name="번역", aliases=["翻訳"])
 async def set_translate(ctx, lang: str = None):
-    """!번역 en, !번역 jp, !번역 cn, !번역 kr, !번역 off 명령어 처리 / !翻訳 en, !翻訳 jp, !翻訳 cn, !翻訳 kr, !翻訳 off コマンド処理"""
+    """!번역 en, !번역 jp, !번역 cn, !번역 ko, !번역 off 명령어 처리 / !翻訳 en, !翻訳 jp, !翻訳 cn, !翻訳 ko, !翻訳 off コマンド処理"""
     user_id = ctx.author.id
 
     if lang is None or lang.lower() == "off":
@@ -546,8 +546,8 @@ async def set_translate(ctx, lang: str = None):
         )
     else:
         await ctx.send(
-            "❓ 사용법: `!번역 en`(영), `!번역 jp`(일), `!번역 cn`(중), `!번역 kr`(한), `!번역 off`(종료)",
-            "❓ 使い方: `!翻訳 en`(英語), `!翻訳 jp`(日本語), `!翻訳 cn`(中国語), `!翻訳 kr`(韓国語), `!翻訳 off`(終了)"
+            "❓ 사용법: `!번역 en`(영), `!번역 jp`(일), `!번역 cn`(중), `!번역 ko`(한), `!번역 off`(종료)",
+            "❓ 使い方: `!翻訳 en`(英語), `!翻訳 jp`(日本語), `!翻訳 cn`(中国語), `!翻訳 ko`(韓国語), `!翻訳 off`(終了)"
         )
 
 async def handle_translate(message):
@@ -576,7 +576,7 @@ async def handle_translate(message):
                 'en': '🇺🇸 **EN:**',
                 'ja': '🇯🇵 **JA:**',
                 'zh-CN': '🇨🇳 **CN:**',
-                'kr': '🇰🇷 **KR:**'
+                'ko': '🇰🇷 **KO:**'
             }.get(target_lang, f'➡️ **{target_lang.upper()}:**')
 
             await message.reply(f"{flag} {result}")
