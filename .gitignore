@@ -1,3 +1,6 @@
 __pycache__/
 config.json
 helpers
+bangul_config.json
+.gitignore
+.gitattributes
