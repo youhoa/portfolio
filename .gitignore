@@ -4,3 +4,4 @@ helpers
 bangul_config.json
 .gitignore
 .gitattributes
+환자 기록 보관소.db
