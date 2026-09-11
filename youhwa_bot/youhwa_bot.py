@@ -5,7 +5,6 @@ from discord import app_commands
 from deep_translator import GoogleTranslator
 from langdetect import detect
 from dotenv import load_dotenv
-from groq import Groq
 
 
 
@@ -15,6 +14,10 @@ from time import time, localtime, strftime
 import random
 import asyncio
 import os
+from collections import defaultdict
+from google import genai
+from google.genai import types
+from openai import OpenAI
 
 #사용자 정의 모듈
 from helpers import logUtils as log
@@ -26,9 +29,13 @@ user_timers: dict[int, asyncio.Task] = {}
 st = int(time()) #시작 시간
 conf = conf("config.json") #config.json 에서 설정을 가져옴
 token = conf["DISCORD_BOT_TOKEN"] #봇 토큰을 config.json 에서 가져옴
-groq_client = Groq(api_key=conf["GROQ_API_KEY"]) #그록 토큰을 config.json 에서 가져옴
+ai_key = conf["GEMINI_API_KEY"]  # #제미나이 토큰을 config.json 에서 가져옴
+openai_key = conf["OPENAI_API_KEY"]  # 오픈AI 토큰을 config.json 에서 가져옴
 prefix = conf["PREFIX"] #prefix 를 config.json 에서 가져옴
 DEV_ID = conf["DEV_ID"] #DEV_ID 를 config.json 에서 가져옴
+
+ai_client = genai.Client(api_key=ai_key)
+openai_client = OpenAI(api_key=openai_key)
 
 
 intents = discord.Intents.default()
@@ -586,12 +593,184 @@ async def handle_translate(message):
 
 
 
-#그록
-channel_histories = {}
+# #그록
+# channel_histories = {}
+# AI_CHANNELS = set()
+
+# SYSTEM_PROMPT = "당신의 친절하고 유능한 칭구 유화입니다. (あなたのフレンドリーで有能な称賛油絵です。)"
+
+# async def handle_ai(message):
+#     is_mentioned = bot.user.mentioned_in(message)
+#     is_ai_channel = message.channel.id in AI_CHANNELS
+
+#     if not is_mentioned and not is_ai_channel:
+#         return
+
+#     ctx = await bot.get_context(message)
+#     if ctx.valid:
+#         return
+
+#     prompt = message.content \
+#         .replace(f"<@!{bot.user.id}>", "") \
+#         .replace(f"<@{bot.user.id}>", "") \
+#         .strip()
+
+#     if not prompt:
+#         await message.reply("네에, 하실 말씀이 있나요? (はい, お手伝いしますか？)")
+#         return
+
+#     async with message.channel.typing():
+#         try:
+#             channel_id = message.channel.id
+
+#             if channel_id not in channel_histories:
+#                 channel_histories[channel_id] = [
+#                     {"role": "system", "content": SYSTEM_PROMPT}
+#                 ]
+
+#             channel_histories[channel_id].append({"role": "user", "content": prompt})
+
+#             response = await asyncio.to_thread(
+#                 groq_client.chat.completions.create,
+#                 model="llama-3.3-70b-versatile",
+#                 messages=channel_histories[channel_id]
+#             )
+#             reply_text = response.choices[0].message.content
+
+#             channel_histories[channel_id].append({"role": "assistant", "content": reply_text})
+
+#             if len(reply_text) > 2000:
+#                 await message.reply("2000자가 넘어서 나눠서 보내요!")
+#                 for i in range(0, len(reply_text), 1900):
+#                     await message.channel.send(reply_text[i:i+1900])
+#             else:
+#                 await message.reply(reply_text)
+
+#         except Exception as e:
+#             print(f"머리속이 복잡해요!: {e}")
+#             await message.reply("미안해요, 대화에 집중을 못했어요. (すみません、会話に集中できませんでした。)")
+
+# @bot.event
+# async def on_message(message):
+#     if message.author.bot or not message.content:
+#         await bot.process_commands(message)
+#         return
+#     await handle_translate(message)
+#     await handle_ai(message)
+#     await bot.process_commands(message)
+
+# # 명령어
+# @bot.command(name="채널설정", aliases=["Setchannel"])
+# @commands.has_permissions(manage_channels=True)
+# async def cmd_set_channel(ctx):
+#     cid = ctx.channel.id
+#     if cid in AI_CHANNELS:
+#         AI_CHANNELS.discard(cid)
+#         await ctx.send("이 채널의 유화 전용 모드를 **해제**했어요. (このチャンネルの油絵専用モードを**解除**しました。)")
+#     else:
+#         AI_CHANNELS.add(cid)
+#         await ctx.send("이 채널을 **유화 전용 채널**로 설정했어요. (このチャンネルを**油絵専用チャンネル**に設定しました。)")
+
+# # 슬래시
+# @bot.tree.command(name="채널설정", description="현재 채널을 AI 전용 채널로 토글해요. (관리자 전용)")
+# @app_commands.checks.has_permissions(manage_channels=True)
+# async def slash_set_channel(interaction: discord.Interaction):
+#     cid = interaction.channel_id
+#     if cid in AI_CHANNELS:
+#         AI_CHANNELS.discard(cid)
+#         await interaction.response.send_message("이 채널의 유화 전용 모드를 **해제**했어요.", ephemeral=True)
+#     else:
+#         AI_CHANNELS.add(cid)
+#         await interaction.response.send_message("이 채널을 **유화 전용 채널**로 설정했어요.", ephemeral=True)
+
+
+#제미나이
+
+# =====================================
+# 설정
+# =====================================
+channel_chats = {}
 AI_CHANNELS = set()
+
+GEMINI_MODEL = "gemini-2.0-flash"
+OPENAI_MODEL = "gpt-4o-mini"
 
 SYSTEM_PROMPT = "당신의 친절하고 유능한 칭구 유화입니다. (あなたのフレンドリーで有能な称賛油絵です。)"
 
+# 채널별 OpenAI 대화 기록
+openai_histories = {}
+
+# =====================================
+# 유틸
+# =====================================
+def is_token_limit_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    keywords = [
+        "quota",
+        "resource_exhausted",
+        "token",
+        "context",
+        "maximum context",
+        "too long",
+        "length",
+        "input too large",
+        "exceeded",
+    ]
+    return any(k in text for k in keywords)
+
+def build_openai_messages(history, user_prompt: str):
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT}
+    ]
+    messages.extend(history)
+    messages.append({"role": "user", "content": user_prompt})
+    return messages
+
+def trim_openai_history(history, keep_last=12):
+    return history[-keep_last:]
+
+# =====================================
+# Gemini 먼저, 실패하면 OpenAI
+# =====================================
+async def ask_with_gemini(channel_id: int, prompt: str) -> str:
+    if channel_id not in channel_chats:
+        channel_chats[channel_id] = await asyncio.to_thread(
+            ai_client.chats.create,
+            model=GEMINI_MODEL,
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_PROMPT
+            )
+        )
+
+    chat = channel_chats[channel_id]
+    response = await asyncio.to_thread(chat.send_message, prompt)
+    return response.text or ""
+
+async def ask_with_openai(channel_id: int, prompt: str) -> str:
+    history = openai_histories.get(channel_id, [])
+    history = trim_openai_history(history, keep_last=12)
+    messages = build_openai_messages(history, prompt)
+
+    def _call():
+        response = openai_client.chat.completions.create(
+            model=OPENAI_MODEL,
+            messages=messages,
+            temperature=0.7,
+        )
+        return response.choices[0].message.content or ""
+
+    answer = await asyncio.to_thread(_call)
+
+    # 기록 저장
+    history.append({"role": "user", "content": prompt})
+    history.append({"role": "assistant", "content": answer})
+    openai_histories[channel_id] = history[-24:]
+
+    return answer
+
+# =====================================
+# AI 처리
+# =====================================
 async def handle_ai(message):
     is_mentioned = bot.user.mentioned_in(message)
     is_ai_channel = message.channel.id in AI_CHANNELS
@@ -599,6 +778,7 @@ async def handle_ai(message):
     if not is_mentioned and not is_ai_channel:
         return
 
+    # prefix 명령어가 AI에 먹히는 것 방지
     ctx = await bot.get_context(message)
     if ctx.valid:
         return
@@ -616,21 +796,20 @@ async def handle_ai(message):
         try:
             channel_id = message.channel.id
 
-            if channel_id not in channel_histories:
-                channel_histories[channel_id] = [
-                    {"role": "system", "content": SYSTEM_PROMPT}
-                ]
+            # 1차: Gemini
+            try:
+                reply_text = await ask_with_gemini(channel_id, prompt)
 
-            channel_histories[channel_id].append({"role": "user", "content": prompt})
+            except Exception as gemini_error:
+                # 토큰/컨텍스트/쿼터 문제면 OpenAI로 전환
+                if is_token_limit_error(gemini_error):
+                    print(f"Gemini 한도 초과, OpenAI로 전환: {gemini_error}")
+                    reply_text = await ask_with_openai(channel_id, prompt)
+                else:
+                    raise
 
-            response = await asyncio.to_thread(
-                groq_client.chat.completions.create,
-                model="llama-3.3-70b-versatile",
-                messages=channel_histories[channel_id]
-            )
-            reply_text = response.choices[0].message.content
-
-            channel_histories[channel_id].append({"role": "assistant", "content": reply_text})
+            if not reply_text:
+                reply_text = "답변을 만들지 못했어요."
 
             if len(reply_text) > 2000:
                 await message.reply("2000자가 넘어서 나눠서 보내요!")
@@ -643,38 +822,18 @@ async def handle_ai(message):
             print(f"머리속이 복잡해요!: {e}")
             await message.reply("미안해요, 대화에 집중을 못했어요. (すみません、会話に集中できませんでした。)")
 
+# =====================================
+# on_message
+# =====================================
 @bot.event
 async def on_message(message):
     if message.author.bot or not message.content:
         await bot.process_commands(message)
         return
+
     await handle_translate(message)
     await handle_ai(message)
     await bot.process_commands(message)
-
-# 명령어
-@bot.command(name="채널설정", aliases=["Setchannel"])
-@commands.has_permissions(manage_channels=True)
-async def cmd_set_channel(ctx):
-    cid = ctx.channel.id
-    if cid in AI_CHANNELS:
-        AI_CHANNELS.discard(cid)
-        await ctx.send("이 채널의 유화 전용 모드를 **해제**했어요. (このチャンネルの油絵専用モードを**解除**しました。)")
-    else:
-        AI_CHANNELS.add(cid)
-        await ctx.send("이 채널을 **유화 전용 채널**로 설정했어요. (このチャンネルを**油絵専用チャンネル**に設定しました。)")
-
-# 슬래시
-@bot.tree.command(name="채널설정", description="현재 채널을 AI 전용 채널로 토글해요. (관리자 전용)")
-@app_commands.checks.has_permissions(manage_channels=True)
-async def slash_set_channel(interaction: discord.Interaction):
-    cid = interaction.channel_id
-    if cid in AI_CHANNELS:
-        AI_CHANNELS.discard(cid)
-        await interaction.response.send_message("이 채널의 유화 전용 모드를 **해제**했어요.", ephemeral=True)
-    else:
-        AI_CHANNELS.add(cid)
-        await interaction.response.send_message("이 채널을 **유화 전용 채널**로 설정했어요.", ephemeral=True)
 
 
 
