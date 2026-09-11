@@ -87,7 +87,8 @@ async def send_help_embed(ctx_or_interaction, is_slash=False):
     embed.add_field(name=f"{prefix}접수", value="접수를 합니다")
     embed.add_field(name=f"{prefix}삭제", value="접수를 취소합니다")
     embed.add_field(name=f"{prefix}검색", value="환자를 검색합니다")
-
+    embed.add_field(name=f"{prefix}역할설정 (관리자전용)", value="접수 시 자동 부여될 역할설정을 할수있습니다")
+    embed.add_field(name=f"{prefix}알림채널설정   (관리자전용)", value="접수 알림을 받을 채널을 지정합니다")
 
     embed.timestamp = ctx_or_interaction.created_at if is_slash else discord.utils.utcnow()
 
@@ -105,37 +106,71 @@ async def 도움말(interaction: discord.Interaction):
     await send_help_embed(interaction, is_slash=True)
 
 
+# raw string(r"...") 사용으로 경로 오류 방지
 DB_FILE = r"C:\Users\youhoa\Desktop\유화\20250613\portfolio\bangul_bot\환자 기록 보관소.db"
 
 
+
+
 # ==========================================
-# [함수 파트] DB 연동 및 알림 발송 로직
+# [함수 파트] DB 연동 및 알림 / 역할 부여 로직
 # ==========================================
 
-def save_notice_channel(guild_id, channel_id):
-    """서버별 알림 채널 설정을 DB에 저장하거나 변경하는 함수 (테이블 자동 생성 포함)"""
+def init_db():
+    """봇 실행 시 데이터베이스 파일과 테이블을 초기화하는 함수"""
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
     
-    # [안전장치] notice_channels 테이블이 없으면 여기서 즉시 생성합니다.
+    # 1. 유저 프로필 테이블 (guild_id + user_id 복합키)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_profiles (
+            guild_id INTEGER,
+            user_id INTEGER,
+            name TEXT,
+            twitter TEXT,
+            gender TEXT,
+            age TEXT,
+            memo TEXT,
+            PRIMARY KEY (guild_id, user_id)
+        )
+    """)
+
+    # 구버전 DB 호환용: guild_id 컬럼 존재 여부 체크 후 없으면 추가
+    cursor.execute("PRAGMA table_info(user_profiles)")
+    columns = [column[1] for column in cursor.fetchall()]
+    if 'guild_id' not in columns:
+        cursor.execute("ALTER TABLE user_profiles ADD COLUMN guild_id INTEGER DEFAULT 0")
+    
+    # 2. 서버별 알림 채널 테이블
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS notice_channels (
             guild_id INTEGER PRIMARY KEY,
             channel_id INTEGER
         )
     """)
-    
-    # 데이터를 삽입하거나 업데이트합니다.
+
+    # 3. 서버별 자동 부여 역할 설정 테이블
     cursor.execute("""
-        INSERT INTO notice_channels (guild_id, channel_id) VALUES (?, ?)
-        ON CONFLICT(guild_id) DO UPDATE SET channel_id=excluded.channel_id
-    """, (guild_id, channel_id))
+        CREATE TABLE IF NOT EXISTS guild_settings (
+            guild_id INTEGER PRIMARY KEY,
+            role_id INTEGER
+        )
+    """)
     
     conn.commit()
     conn.close()
 
-def get_notice_channel(guild_id):
-    """DB에서 해당 서버의 알림 채널 ID를 불러오는 함수"""
+def save_notice_channel(guild_id: int, channel_id: int):
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("""
+        INSERT INTO notice_channels (guild_id, channel_id) VALUES (?, ?)
+        ON CONFLICT(guild_id) DO UPDATE SET channel_id=excluded.channel_id
+    """, (guild_id, channel_id))
+    conn.commit()
+    conn.close()
+
+def get_notice_channel(guild_id: int):
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
     cursor.execute("SELECT channel_id FROM notice_channels WHERE guild_id = ?", (guild_id,))
@@ -143,93 +178,57 @@ def get_notice_channel(guild_id):
     conn.close()
     return row[0] if row else None
 
-async def send_registration_notice(guild: discord.Guild, user: discord.User, embed: discord.Embed):
-    """지정된 알림 채널이 있다면 프로필 등록 알림을 전송하는 핵심 함수"""
-    if not guild:
-        return
-        
-    # 1. 현재 서버에 설정된 알림 채널 ID를 DB에서 가져옴
-    channel_id = get_notice_channel(guild.id)
-    
-    if channel_id:
-        # 2. ID를 바탕으로 실제 채널 객체를 획득
-        channel = guild.get_channel(channel_id)
-        if channel:
-            # 3. 해당 채널로 멘션 문구와 프로필 임베드를 전송
-            await channel.send(content=f"📢 {user.mention} 님이 접수(수정)을/를 완료했습니다!", embed=embed)
-
-
-# ==========================================
-# [명령어 파트] 알림 채널 설정 (관리자 전용)
-# ==========================================
-
-# [슬래시] /알림채널설정 [채널]
-@bot.tree.command(name="알림채널설정", description="접수 알림을 받을 채널을 지정합니다. (관리자 권한 필요)")
-@app_commands.checks.has_permissions(manage_channels=True) # 채널 관리 권한이 있는 사람만 가능
-async def set_channel_slash(interaction: discord.Interaction, 채널: discord.TextChannel):
-    save_notice_channel(interaction.guild.id, 채널.id)
-    await interaction.response.send_message(f"📢 접수 알림 채널이 {채널.mention}(으)로 설정되었습니다.", ephemeral=True)
-
-# [접두사] !알림채널설정 #채널이름
-@bot.command(name="알림채널설정")
-@commands.has_permissions(manage_channels=True) # 채널 관리 권한이 있는 사람만 가능
-async def set_channel_prefix(ctx, 채널: discord.TextChannel):
-    save_notice_channel(ctx.guild.id, 채널.id)
-    await ctx.send(f"📢 접수 알림 채널이 {채널.mention}(으)로 설정되었습니다.")
-
-# ==========================================
-# 0. 데이터베이스 초기화 함수
-# ==========================================
-def init_db():
-    """봇 실행 시 데이터베이스 파일과 테이블을 생성하는 함수"""
+def save_guild_role(guild_id: int, role_id: int):
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
     cursor.execute("""
-        CREATE TABLE IF NOT EXISTS user_profiles (
-            user_id INTEGER PRIMARY KEY,
-            name TEXT,
-            twitter TEXT,
-            gender TEXT,
-            age TEXT,
-            memo TEXT
-        )
-    """)
+        INSERT INTO guild_settings (guild_id, role_id) VALUES (?, ?)
+        ON CONFLICT(guild_id) DO UPDATE SET role_id=excluded.role_id
+    """, (guild_id, role_id))
     conn.commit()
     conn.close()
 
-def save_user_profile(user_id, name, twitter, gender, age, memo):
-    """유저 데이터를 DB에 저장하거나 업데이트(Upsert)하는 함수"""
+def get_guild_role(guild_id: int):
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("SELECT role_id FROM guild_settings WHERE guild_id = ?", (guild_id,))
+    row = cursor.fetchone()
+    conn.close()
+    return row[0] if row else None
+
+def save_user_profile(guild_id: int, user_id: int, name: str, twitter: str, gender: str, age: str, memo: str):
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
     cursor.execute("""
-        INSERT INTO user_profiles (user_id, name, twitter, gender, age, memo)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(user_id) DO UPDATE SET
+        INSERT INTO user_profiles (guild_id, user_id, name, twitter, gender, age, memo)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(guild_id, user_id) DO UPDATE SET
             name=excluded.name,
             twitter=excluded.twitter,
             gender=excluded.gender,
             age=excluded.age,
             memo=excluded.memo
-    """, (user_id, name, twitter, gender, age, memo))
+    """, (guild_id, user_id, name, twitter, gender, age, memo))
     conn.commit()
     conn.close()
 
-def delete_user_profile(user_id):
-    """DB에서 유저 데이터를 삭제하는 함수"""
+def delete_user_profile(guild_id: int, user_id: int):
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM user_profiles WHERE user_id = ?", (user_id,))
-    # 실제로 데이터가 삭제되었는지 확인하기 위해 영향을 받은 행의 개수를 가져옵니다.
+    cursor.execute("DELETE FROM user_profiles WHERE guild_id = ? AND user_id = ?", (guild_id, user_id))
     changes = conn.total_changes
     conn.commit()
     conn.close()
     return changes > 0
 
-def get_user_profile(user_id):
-    """DB에서 유저 데이터를 가져오는 함수"""
+def get_user_profile(guild_id: int, user_id: int):
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
-    cursor.execute("SELECT name, twitter, gender, age, memo FROM user_profiles WHERE user_id = ?", (user_id,))
+    cursor.execute("""
+        SELECT name, twitter, gender, age, memo 
+        FROM user_profiles 
+        WHERE guild_id = ? AND user_id = ?
+    """, (guild_id, user_id))
     row = cursor.fetchone()
     conn.close()
     
@@ -243,7 +242,39 @@ def get_user_profile(user_id):
         }
     return None
 
-# --- 공통 임베드 생성 함수 ---
+async def send_registration_notice(guild: discord.Guild, user: discord.User, embed: discord.Embed):
+    if not guild:
+        return  
+        
+    channel_id = get_notice_channel(guild.id)
+    if channel_id:
+        channel = guild.get_channel(channel_id)
+        if channel:
+            await channel.send(content=f"📢 {user.mention} 님이 접수(수정)을/를 완료했습니다!", embed=embed)
+
+async def add_patient_role(guild: discord.Guild, user: discord.User):
+    if not guild:
+        return
+
+    role_id = get_guild_role(guild.id)
+    if not role_id:
+        print(f"⚠️ [{guild.name}] 서버에 설정된 역할이 없습니다. (/역할설정 명령어로 먼저 지정해주세요)")
+        return
+
+    role = guild.get_role(role_id)
+    if role:
+        try:
+            member = guild.get_member(user.id) or await guild.fetch_member(user.id)
+            if member:
+                await member.add_roles(role)
+                print(f"✅ [{guild.name}] {member.display_name}님에게 '{role.name}' 역할 부여 완료")
+        except discord.Forbidden:
+            print(f"❌ 권한 오류: [{guild.name}] 봇의 역할 순위가 낮거나 '역할 관리' 권한이 없습니다.")
+        except Exception as e:
+            print(f"❌ 역할 부여 중 오류 발생: {e}")
+    else:
+        print(f"⚠️ 경고: [{guild.name}] ID({role_id})에 해당하는 역할을 서버에서 찾을 수 없습니다.")
+
 def create_profile_embed(user: discord.User, data: dict) -> discord.Embed:
     embed = discord.Embed(
         title=f"👤 {data['name']} 님의 프로필",
@@ -262,121 +293,117 @@ def create_profile_embed(user: discord.User, data: dict) -> discord.Embed:
     return embed
 
 
+# ==========================================
+# [이벤트 파트]
+# ==========================================
+
 @bot.event
 async def on_ready():
-    # 1. 기존 init_db() 호출
-    init_db() 
-    
-    # 2. [임시 추가] 테이블 강제 생성 로직
-    import sqlite3
-    conn = sqlite3.connect("bot_data.db")
-    cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS notice_channels (
-            guild_id INTEGER PRIMARY KEY,
-            channel_id INTEGER
-        )
-    """)
-    conn.commit()
-    conn.close()
-    print("📢 notice_channels 테이블 생성 확인 완료!")
-    
+    init_db()
     print(f"로그인 완료: {bot.user.name}")
     try:
+        # 글로벌 슬래시 명령어 완전 동기화
         synced = await bot.tree.sync()
-        print(f"{len(synced)}개의 슬래시 명령어 동기화 완료.")
+        print(f"✅ 총 {len(synced)}개의 슬래시 명령어 동기화 완료.")
     except Exception as e:
         print(f"동기화 에러: {e}")
 
 
 # ==========================================
-# 1. 정보 등록 기능 (등록 / /등록) - 임베드 출력 추가 버전
+# [명령어 파트] (슬래시 & 접두사)
 # ==========================================
 
-# [슬래시] 등록
+
+# 2. 접수
 @bot.tree.command(name="접수", description="접수를 합니다")
-@app_commands.describe(이름="이름", 트위터="트위터 아이디 (@ 제외 가능)", 성별="성별", 나이="나이", 성향="자신의 성향")
+@app_commands.describe(이름="이름", 트위터="트위터 아이디 (@ 빼고 아이디만 적어주세요)", 성별="성별", 나이="나이", 성향="자신의 성향")
 async def register_slash(interaction: discord.Interaction, 이름: str, 트위터: str, 성별: str, 나이: str, 성향: str):
-    # 1. DB에 데이터 저장
-    save_user_profile(interaction.user.id, 이름, 트위터, 성별, 나이, 성향)
-    
-    # 2. 방금 받은 데이터로 딕셔너리 구성 후 임베드 생성
-    current_data = {
-        "name": 이름, "twitter": 트위터, "gender": 성별, "age": 나이, "memo": 성향
-    }
+    save_user_profile(interaction.guild.id, interaction.user.id, 이름, 트위터, 성별, 나이, 성향)
+    current_data = {"name": 이름, "twitter": 트위터, "gender": 성별, "age": 나이, "memo": 성향}
     embed = create_profile_embed(interaction.user, current_data)
-    color=0xffff
     
-    # 3. 등록 완료 메시지와 함께 임베드 전송 (본인만 보게 하려면 ephemeral=True 유지, 모두가 보게 하려면 제거)
     await interaction.response.send_message("✅ 입원 절차가 완료되었습니다. 편하게 대화하며 즐겨주세요.", embed=embed, ephemeral=True)
     await send_registration_notice(interaction.guild, interaction.user, embed)
+    await add_patient_role(interaction.guild, interaction.user)
 
-# [접두사] 등록 (!등록 이름 트위터 성별 나이 자유란)
 @bot.command(name="접수")
 async def register_prefix(ctx, 이름: str, 트위터: str, 성별: str, 나이: str, *, 성향: str):
-    # 1. DB에 데이터 저장
-    save_user_profile(ctx.author.id, 이름, 트위터, 성별, 나이, 성향)
-    
-    # 2. 방금 받은 데이터로 딕셔너리 구성 후 임베드 생성
-    current_data = {
-        "name": 이름, "twitter": 트위터, "gender": 성별, "age": 나이, "memo": 성향
-    }
+    save_user_profile(ctx.guild.id, ctx.author.id, 이름, 트위터, 성별, 나이, 성향)
+    current_data = {"name": 이름, "twitter": 트위터, "gender": 성별, "age": 나이, "memo": 성향}
     embed = create_profile_embed(ctx.author, current_data)
     
-    # 3. 채널에 등록 완료 알림과 임베드 함께 전송
-    await ctx.send(content=f"✅ 입원 절차가 완료되었습니다. 편하게 대화하며 즐겨주세요.", embed=embed)
+    await ctx.send(content="✅ 입원 절차가 완료되었습니다. 편하게 대화하며 즐겨주세요.", embed=embed)
     await send_registration_notice(ctx.guild, ctx.author, embed)
+    await add_patient_role(ctx.guild, ctx.author)
 
-# ==========================================
-# 2. 유저 검색 기능 (검색 / /검색)
-# ==========================================
-
-# [슬래시] 검색
+# 3. 검색
 @bot.tree.command(name="검색", description="접수한 환자의 프로필을 검색합니다.")
 @app_commands.describe(유저="검색할 환자를 선택하거나 멘션하세요")
 async def search_slash(interaction: discord.Interaction, 유저: discord.User):
-    data = get_user_profile(유저.id)
+    data = get_user_profile(interaction.guild.id, 유저.id)
     if data:
         embed = create_profile_embed(유저, data)
         await interaction.response.send_message(embed=embed)
     else:
-        await interaction.response.send_message("❌ 해당 환자는 접수를 하지 않았습니다.", ephemeral=True)
+        await interaction.response.send_message("❌ 해당 환자는 이 서버에 접수를 하지 않았습니다.", ephemeral=True)
 
-# [접두사] 검색 (!검색 @유저)
 @bot.command(name="검색")
 async def search_prefix(ctx, 유저: discord.User = None):
     target_user = 유저 if 유저 else ctx.author
-    data = get_user_profile(target_user.id)
-    
+    data = get_user_profile(ctx.guild.id, target_user.id)
     if data:
         embed = create_profile_embed(target_user, data)
         await ctx.send(embed=embed)
     else:
-        await ctx.send(f"❌ {target_user.mention}님은 접수를 하지 않았습니다.")
+        await ctx.send(f"❌ {target_user.mention}님은 이 서버에 접수를 하지 않았습니다.")
 
-
-# ==========================================
-# 3. 정보 삭제 기능 (삭제 / /삭제)
-# ==========================================
-
-# [슬래시] 삭제
+# 4. 삭제
 @bot.tree.command(name="삭제", description="접수한 자신의 개인정보를 접수처에서 삭제합니다.")
 async def delete_slash(interaction: discord.Interaction):
-    did_delete = delete_user_profile(interaction.user.id)
-    
+    did_delete = delete_user_profile(interaction.guild.id, interaction.user.id)
     if did_delete:
-        await interaction.response.send_message("🗑️ 접수하신 정보가 성공적으로 삭제되었습니다.", ephemeral=True)
+        await interaction.response.send_message("🗑️ 이 서버의 접수 정보가 성공적으로 삭제되었습니다.", ephemeral=True)
     else:
         await interaction.response.send_message("❌ 접수하신 환자 기록이 없습니다.", ephemeral=True)
 
-# [접두사] 삭제 (!삭제)
 @bot.command(name="삭제")
 async def delete_prefix(ctx):
-    did_delete = delete_user_profile(ctx.author.id)
-    
+    did_delete = delete_user_profile(ctx.guild.id, ctx.author.id)
     if did_delete:
-        await ctx.send(f"🗑️ {ctx.author.mention}님의 접수하신 정보가 성공적으로 삭제되었습니다.")
+        await ctx.send(f"🗑️ {ctx.author.mention}님의 이 서버 접수 정보가 성공적으로 삭제되었습니다.")
     else:
         await ctx.send(f"❌ {ctx.author.mention}님이 접수하신 기록이 없습니다.")
+
+# 5. 역할설정 (✨ 자동 부여 역할 지정)
+@bot.tree.command(name="역할설정", description="접수 완료 시 자동 부여할 역할을 지정합니다. (관리자 전용)")
+@app_commands.describe(역할="접수 시 유저에게 부여할 역할")
+async def set_role_slash(interaction: discord.Interaction, 역할: discord.Role):
+    if not interaction.user.guild_permissions.manage_roles:
+        await interaction.response.send_message("❌ 이 명령어를 사용할 수 있는 권한(역할 관리)이 없습니다.", ephemeral=True)
+        return
+    save_guild_role(interaction.guild.id, 역할.id)
+    await interaction.response.send_message(f"✅ 접수 완료 시 자동 부여될 역할이 {역할.mention}(으)로 설정되었습니다.", ephemeral=True)
+
+@bot.command(name="역할설정")
+@commands.has_permissions(manage_roles=True)
+async def set_role_prefix(ctx, 역할: discord.Role):
+    save_guild_role(ctx.guild.id, 역할.id)
+    await ctx.send(f"✅ 접수 완료 시 자동 부여될 역할이 {역할.mention}(으)로 설정되었습니다.")
+
+# 6. 알림채널설정
+@bot.tree.command(name="알림채널설정", description="접수 알림을 받을 채널을 지정합니다. (관리자 권한 필요)")
+@app_commands.describe(채널="알림을 받을 채널")
+async def set_channel_slash(interaction: discord.Interaction, 채널: discord.TextChannel):
+    if not interaction.user.guild_permissions.manage_channels:
+        await interaction.response.send_message("❌ 이 명령어를 사용할 수 있는 권한(채널 관리)이 없습니다.", ephemeral=True)
+        return
+    save_notice_channel(interaction.guild.id, 채널.id)
+    await interaction.response.send_message(f"📢 접수 알림 채널이 {채널.mention}(으)로 설정되었습니다.", ephemeral=True)
+
+@bot.command(name="알림채널설정")
+@commands.has_permissions(manage_channels=True)
+async def set_channel_prefix(ctx, 채널: discord.TextChannel):
+    save_notice_channel(ctx.guild.id, 채널.id)
+    await ctx.send(f"📢 접수 알림 채널이 {채널.mention}(으)로 설정되었습니다.")
 
 bot.run (token)
